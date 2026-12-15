@@ -53,7 +53,7 @@ class XlsxAttendanceReader(private val resolver: ContentResolver) {
     }
 
     private fun normalizeWorksheetTarget(target: String): String {
-        val raw = target.replace('\\\\', '/')
+        val raw = target.replace('\\', '/')
         val combined = if (raw.startsWith("/")) raw.removePrefix("/") else "xl/$raw"
         val parts = mutableListOf<String>()
         combined.split('/').forEach { part ->
