@@ -42,29 +42,74 @@ class XlsxAttendanceReader(private val resolver: ContentResolver) {
         return out
     }
 
+    private fun attributeByLocalName(p: XmlPullParser, localName: String): String? {
+        for (i in 0 until p.attributeCount) {
+            val name = p.getAttributeName(i)
+            if (name.substringAfter(':').equals(localName, ignoreCase = true)) {
+                return p.getAttributeValue(i)
+            }
+        }
+        return null
+    }
+
+    private fun normalizeWorksheetTarget(target: String): String {
+        val raw = target.replace('\\\\', '/')
+        val combined = if (raw.startsWith("/")) raw.removePrefix("/") else "xl/$raw"
+        val parts = mutableListOf<String>()
+        combined.split('/').forEach { part ->
+            when (part) {
+                "", "." -> Unit
+                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+                else -> parts += part
+            }
+        }
+        return parts.joinToString("/")
+    }
+
     private fun resolveSheet(entries: Map<String, ByteArray>, wanted: String): String {
-        val wb = entries["xl/workbook.xml"] ?: error("Invalid XLSX: workbook.xml missing")
-        val rel = entries["xl/_rels/workbook.xml.rels"] ?: error("Invalid XLSX relationships")
-        val rp = parser(rel); val rels = mutableMapOf<String, String>(); var ev = rp.eventType
-        while (ev != XmlPullParser.END_DOCUMENT) {
-            if (ev == XmlPullParser.START_TAG && rp.name == "Relationship") {
-                rels[rp.getAttributeValue(null, "Id")] = rp.getAttributeValue(null, "Target")
+        val workbookBytes = entries.entries.firstOrNull { it.key.equals("xl/workbook.xml", true) }?.value
+            ?: error("Invalid XLSX: workbook.xml missing")
+        val relBytes = entries.entries.firstOrNull { it.key.equals("xl/_rels/workbook.xml.rels", true) }?.value
+            ?: error("Invalid XLSX: workbook relationships file missing")
+
+        val relationships = mutableMapOf<String, String>()
+        val relParser = parser(relBytes)
+        var event = relParser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG &&
+                relParser.name.substringAfter(':').equals("Relationship", true)) {
+                val id = attributeByLocalName(relParser, "Id")
+                val target = attributeByLocalName(relParser, "Target")
+                if (!id.isNullOrBlank() && !target.isNullOrBlank()) {
+                    relationships[id] = normalizeWorksheetTarget(target)
+                }
             }
-            ev = rp.next()
+            event = relParser.next()
         }
-        val p = parser(wb); var found: String? = null; ev = p.eventType
-        while (ev != XmlPullParser.END_DOCUMENT) {
-            if (ev == XmlPullParser.START_TAG && p.name == "sheet" &&
-                p.getAttributeValue(null, "name").equals(wanted, ignoreCase = true)) {
-                val id = p.getAttributeValue("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id")
-                val target = rels[id] ?: error("Sheet relationship missing")
-                found = if (target.startsWith("/")) target.removePrefix("/") else "xl/$target"
-                found = found.replace("xl/worksheets/../", "xl/")
-                break
+
+        val workbookParser = parser(workbookBytes)
+        var sheetPath: String? = null
+        event = workbookParser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG &&
+                workbookParser.name.substringAfter(':').equals("sheet", true)) {
+                val sheetName = attributeByLocalName(workbookParser, "name")
+                if (sheetName.equals(wanted, ignoreCase = true)) {
+                    val relationshipId = attributeByLocalName(workbookParser, "id")
+                        ?: error("Sheet '$wanted' has no relationship id in workbook.xml")
+                    sheetPath = relationships[relationshipId]
+                        ?: error("Sheet relationship '$relationshipId' is missing from workbook.xml.rels")
+                    break
+                }
             }
-            ev = p.next()
+            event = workbookParser.next()
         }
-        return found ?: error("Sheet '$wanted' not found")
+
+        val resolved = sheetPath ?: error("Sheet '$wanted' not found. Check the worksheet tab name.")
+        if (entries.keys.none { it.equals(resolved, ignoreCase = true) }) {
+            error("Worksheet file '$resolved' is missing from the XLSX archive")
+        }
+        return entries.keys.first { it.equals(resolved, ignoreCase = true) }
     }
 
     private fun parseSheet(bytes: ByteArray, shared: List<String>): Map<Int, Map<Int, String>> {
