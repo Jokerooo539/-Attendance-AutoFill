@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Attendance AutoFill</string>
+    <string name="accessibility_description">Reads the visible Daily Attendance screen to support user-reviewed attendance entry. No data is sent to a server.</string>
+</resources>
